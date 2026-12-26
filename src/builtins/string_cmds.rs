@@ -7,7 +7,7 @@ use crate::value::TclValue;
 /// Register string commands.
 pub fn register(interp: &mut Interpreter) {
     interp.register_fn("string", cmd_string);
-    interp.register_fn("format", cmd_format);
+    interp.register_fn("format", super::format_cmd::cmd_format);
 }
 
 /// `string subcommand args...`
@@ -140,57 +140,6 @@ fn string_first(args: &[TclValue]) -> Result<TclValue, TclError> {
     let haystack = args[1].as_str().to_string();
     let pos = haystack.find(&needle).map(|p| p as i64).unwrap_or(-1);
     Ok(TclValue::Int(pos))
-}
-
-/// `format fmt args...` — simple printf-style formatting.
-fn cmd_format(_interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, TclError> {
-    if args.is_empty() {
-        return Err(TclError::new(
-            "wrong # args: should be \"format formatString ?arg ...?\"",
-        ));
-    }
-    let fmt = args[0].as_str().to_string();
-    let mut result = String::new();
-    let chars: Vec<char> = fmt.chars().collect();
-    let mut i = 0;
-    let mut arg_idx = 1;
-    while i < chars.len() {
-        if chars[i] == '%' && i + 1 < chars.len() {
-            i += 1;
-            match chars[i] {
-                's' => {
-                    if arg_idx < args.len() {
-                        result.push_str(&args[arg_idx].as_str());
-                        arg_idx += 1;
-                    }
-                }
-                'd' => {
-                    if arg_idx < args.len() {
-                        let n = args[arg_idx].as_int()?;
-                        result.push_str(&n.to_string());
-                        arg_idx += 1;
-                    }
-                }
-                'f' => {
-                    if arg_idx < args.len() {
-                        let f = args[arg_idx].as_float()?;
-                        result.push_str(&format!("{f:.6}"));
-                        arg_idx += 1;
-                    }
-                }
-                '%' => result.push('%'),
-                _ => {
-                    result.push('%');
-                    result.push(chars[i]);
-                }
-            }
-            i += 1;
-        } else {
-            result.push(chars[i]);
-            i += 1;
-        }
-    }
-    Ok(TclValue::Str(result))
 }
 
 /// Resolve a string index (handling negative indices).

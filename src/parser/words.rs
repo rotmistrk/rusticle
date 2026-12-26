@@ -5,12 +5,14 @@ use super::words_ext::{parse_heredoc, peek_heredoc, skip_to_eol};
 use crate::error::TclError;
 
 /// Parse the words of a single command until end-of-line, semicolon, or EOF.
+/// Returns the words and the line on which each word starts.
 pub fn parse_command_words(
     chars: &[char],
     pos: &mut usize,
     line: &mut usize,
-) -> Result<Vec<Word>, TclError> {
+) -> Result<(Vec<Word>, Vec<usize>), TclError> {
     let mut words = Vec::new();
+    let mut lines = Vec::new();
 
     loop {
         // Skip horizontal whitespace
@@ -30,6 +32,7 @@ pub fn parse_command_words(
             skip_to_eol(chars, pos);
             break;
         }
+        lines.push(*line);
         let word = parse_one_word(chars, pos, line)?;
         let is_heredoc = matches!(&word, Word::Heredoc(_) | Word::HeredocRaw(_));
         words.push(word);
@@ -38,7 +41,7 @@ pub fn parse_command_words(
             break;
         }
     }
-    Ok(words)
+    Ok((words, lines))
 }
 
 /// Parse a single word.
@@ -160,7 +163,7 @@ fn parse_bracket(chars: &[char], pos: &mut usize, line: &mut usize) -> Result<Wo
 }
 
 /// Parse a bare (unquoted) word.
-fn parse_bare(chars: &[char], pos: &mut usize, _line: &mut usize) -> Result<Word, TclError> {
+fn parse_bare(chars: &[char], pos: &mut usize, line: &mut usize) -> Result<Word, TclError> {
     let mut content = String::new();
     while *pos < chars.len() {
         let ch = chars[*pos];
@@ -171,6 +174,7 @@ fn parse_bare(chars: &[char], pos: &mut usize, _line: &mut usize) -> Result<Word
             if chars[*pos + 1] == '\n' {
                 // Line continuation: skip backslash-newline and following whitespace
                 *pos += 2;
+                *line += 1;
                 while *pos < chars.len() && (chars[*pos] == ' ' || chars[*pos] == '\t') {
                     *pos += 1;
                 }

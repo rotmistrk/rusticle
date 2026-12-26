@@ -1,277 +1,135 @@
-//! Expression parser: tokenization and recursive-descent evaluation.
+//! `expr` evaluation: tokens, syntax tree, then evaluation with the interpreter for `$var`, `[script]` and
+//! `"..."` operands. `&&`, `||` and `?:` evaluate only the operands they need, as in Tcl.
 
-use super::expr_ops::{eval_arithmetic, eval_comparison};
+use super::expr_funcs;
+use super::expr_lex::tokenize;
+use super::expr_ops::{binary, truth, unary};
+use super::expr_parse::{parse, Node};
 use crate::error::TclError;
+use crate::interpreter::eval::{eval_script_catching_return, substitute};
+use crate::interpreter::Interpreter;
 use crate::value::TclValue;
 
 /// Evaluate an expression string.
-pub fn eval_expression(input: &str) -> Result<TclValue, TclError> {
-    let tokens = tokenize(input.trim())?;
-    let mut pos = 0;
-    parse_or(&tokens, &mut pos)
+pub fn eval_expression(interp: &mut Interpreter, input: &str) -> Result<TclValue, TclError> {
+    let tree = parse(tokenize(input)?).map_err(|e| in_expression(e, input))?;
+    evaluate(interp, &tree)
 }
 
-/// Token types for the expression parser.
-#[derive(Clone, Debug)]
-enum Token {
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-    Str(String),
-    Op(String),
-    LParen,
-    RParen,
+fn in_expression(error: TclError, input: &str) -> TclError {
+    TclError::new(format!("{} in expression \"{}\"", error.message, input.trim()))
 }
 
-/// Tokenize an expression string.
-fn tokenize(input: &str) -> Result<Vec<Token>, TclError> {
-    let chars: Vec<char> = input.chars().collect();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i].is_whitespace() {
-            i += 1;
-            continue;
-        }
-        if chars[i] == '(' {
-            tokens.push(Token::LParen);
-            i += 1;
-        } else if chars[i] == ')' {
-            tokens.push(Token::RParen);
-            i += 1;
-        } else if chars[i] == '"' {
-            let (s, next) = read_string(&chars, i);
-            tokens.push(Token::Str(s));
-            i = next;
-        } else if is_op_start(chars[i]) {
-            let (op, next) = read_op(&chars, i);
-            tokens.push(Token::Op(op));
-            i = next;
-        } else if chars[i].is_ascii_digit() || (chars[i] == '-' && is_unary_context(&tokens)) {
-            let (num, next) = read_number(&chars, i);
-            tokens.push(num);
-            i = next;
-        } else if chars[i].is_alphabetic() {
-            let (word, next) = read_word(&chars, i);
-            match word.as_str() {
-                "true" => tokens.push(Token::Bool(true)),
-                "false" => tokens.push(Token::Bool(false)),
-                _ => tokens.push(Token::Str(word)),
-            }
-            i = next;
-        } else {
-            i += 1;
-        }
-    }
-    Ok(tokens)
-}
-
-/// Check if `-` should be treated as unary minus.
-fn is_unary_context(tokens: &[Token]) -> bool {
-    tokens.is_empty() || matches!(tokens.last(), Some(Token::Op(_)) | Some(Token::LParen))
-}
-
-/// Read a quoted string.
-fn read_string(chars: &[char], start: usize) -> (String, usize) {
-    let mut i = start + 1;
-    let mut s = String::new();
-    while i < chars.len() && chars[i] != '"' {
-        if chars[i] == '\\' && i + 1 < chars.len() {
-            s.push(chars[i + 1]);
-            i += 2;
-        } else {
-            s.push(chars[i]);
-            i += 1;
-        }
-    }
-    if i < chars.len() {
-        i += 1;
-    }
-    (s, i)
-}
-
-/// Read an operator.
-fn read_op(chars: &[char], start: usize) -> (String, usize) {
-    let mut i = start;
-    let mut op = String::new();
-    op.push(chars[i]);
-    i += 1;
-    // Two-character operators
-    if i < chars.len() {
-        let two = format!("{}{}", chars[start], chars[i]);
-        if matches!(two.as_str(), "==" | "!=" | "<=" | ">=" | "&&" | "||") {
-            op = two;
-            i += 1;
-        }
-    }
-    (op, i)
-}
-
-/// Check if a character starts an operator.
-fn is_op_start(c: char) -> bool {
-    matches!(
-        c,
-        '+' | '-' | '*' | '/' | '%' | '=' | '!' | '<' | '>' | '&' | '|'
-    )
-}
-
-/// Read a number (integer or float).
-fn read_number(chars: &[char], start: usize) -> (Token, usize) {
-    let mut i = start;
-    let mut s = String::new();
-    if i < chars.len() && chars[i] == '-' {
-        s.push('-');
-        i += 1;
-    }
-    let mut has_dot = false;
-    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
-        if chars[i] == '.' {
-            has_dot = true;
-        }
-        s.push(chars[i]);
-        i += 1;
-    }
-    if has_dot {
-        if let Ok(f) = s.parse::<f64>() {
-            return (Token::Float(f), i);
-        }
-    }
-    if let Ok(n) = s.parse::<i64>() {
-        return (Token::Int(n), i);
-    }
-    (Token::Str(s), i)
-}
-
-/// Read an alphabetic word.
-fn read_word(chars: &[char], start: usize) -> (String, usize) {
-    let mut i = start;
-    let mut s = String::new();
-    while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-        s.push(chars[i]);
-        i += 1;
-    }
-    (s, i)
-}
-
-/// Parse || (logical or).
-fn parse_or(tokens: &[Token], pos: &mut usize) -> Result<TclValue, TclError> {
-    let mut left = parse_and(tokens, pos)?;
-    while *pos < tokens.len() {
-        if matches!(&tokens[*pos], Token::Op(op) if op == "||") {
-            *pos += 1;
-            let right = parse_and(tokens, pos)?;
-            let lb = left.as_bool()?;
-            let rb = right.as_bool()?;
-            left = TclValue::Bool(lb || rb);
-        } else {
-            break;
-        }
-    }
-    Ok(left)
-}
-
-/// Parse && (logical and).
-fn parse_and(tokens: &[Token], pos: &mut usize) -> Result<TclValue, TclError> {
-    let mut left = parse_comparison(tokens, pos)?;
-    while *pos < tokens.len() {
-        if matches!(&tokens[*pos], Token::Op(op) if op == "&&") {
-            *pos += 1;
-            let right = parse_comparison(tokens, pos)?;
-            let lb = left.as_bool()?;
-            let rb = right.as_bool()?;
-            left = TclValue::Bool(lb && rb);
-        } else {
-            break;
-        }
-    }
-    Ok(left)
-}
-
-/// Parse comparison operators.
-fn parse_comparison(tokens: &[Token], pos: &mut usize) -> Result<TclValue, TclError> {
-    let mut left = parse_additive(tokens, pos)?;
-    while *pos < tokens.len() {
-        let op = match &tokens[*pos] {
-            Token::Op(op) if matches!(op.as_str(), "==" | "!=" | "<" | ">" | "<=" | ">=") => {
-                op.clone()
-            }
-            _ => break,
-        };
-        *pos += 1;
-        let right = parse_additive(tokens, pos)?;
-        left = eval_comparison(&left, &op, &right)?;
-    }
-    Ok(left)
-}
-
-/// Parse + and -.
-fn parse_additive(tokens: &[Token], pos: &mut usize) -> Result<TclValue, TclError> {
-    let mut left = parse_multiplicative(tokens, pos)?;
-    while *pos < tokens.len() {
-        let op = match &tokens[*pos] {
-            Token::Op(op) if op == "+" || op == "-" => op.clone(),
-            _ => break,
-        };
-        *pos += 1;
-        let right = parse_multiplicative(tokens, pos)?;
-        left = eval_arithmetic(&left, &op, &right)?;
-    }
-    Ok(left)
-}
-
-/// Parse *, /, %.
-fn parse_multiplicative(tokens: &[Token], pos: &mut usize) -> Result<TclValue, TclError> {
-    let mut left = parse_unary(tokens, pos)?;
-    while *pos < tokens.len() {
-        let op = match &tokens[*pos] {
-            Token::Op(op) if op == "*" || op == "/" || op == "%" => op.clone(),
-            _ => break,
-        };
-        *pos += 1;
-        let right = parse_unary(tokens, pos)?;
-        left = eval_arithmetic(&left, &op, &right)?;
-    }
-    Ok(left)
-}
-
-/// Parse unary operators (!, -).
-fn parse_unary(tokens: &[Token], pos: &mut usize) -> Result<TclValue, TclError> {
-    if *pos < tokens.len() && matches!(&tokens[*pos], Token::Op(op) if op == "!") {
-        *pos += 1;
-        let val = parse_primary(tokens, pos)?;
-        let b = val.as_bool()?;
-        return Ok(TclValue::Bool(!b));
-    }
-    parse_primary(tokens, pos)
-}
-
-/// Parse primary expressions (numbers, strings, parenthesized).
-fn parse_primary(tokens: &[Token], pos: &mut usize) -> Result<TclValue, TclError> {
-    if *pos >= tokens.len() {
-        return Err(TclError::new("unexpected end of expression"));
-    }
-    let token = tokens[*pos].clone();
-    *pos += 1;
-    match token {
-        Token::Int(n) => Ok(TclValue::Int(n)),
-        Token::Float(f) => Ok(TclValue::Float(f)),
-        Token::Bool(b) => Ok(TclValue::Bool(b)),
-        Token::Str(s) => {
-            if let Ok(n) = s.parse::<i64>() {
-                Ok(TclValue::Int(n))
-            } else if let Ok(f) = s.parse::<f64>() {
-                Ok(TclValue::Float(f))
+fn evaluate(interp: &mut Interpreter, node: &Node) -> Result<TclValue, TclError> {
+    match node {
+        Node::Number(n) => Ok(n.value()),
+        Node::Boolean(word) | Node::Braced(word) => Ok(TclValue::Str(word.clone())),
+        Node::Quoted(text) | Node::Var(text) => substitute(interp, text),
+        Node::Script(script) => eval_script_catching_return(interp, script),
+        Node::Unary(op, operand) => unary(op, &evaluate(interp, operand)?),
+        Node::Binary(op, left, right) => evaluate_binary(interp, op, left, right),
+        Node::Ternary(condition, then, otherwise) => {
+            if truth(&evaluate(interp, condition)?)? {
+                evaluate(interp, then)
             } else {
-                Ok(TclValue::Str(s))
+                evaluate(interp, otherwise)
             }
         }
-        Token::LParen => {
-            let val = parse_or(tokens, pos)?;
-            if *pos < tokens.len() && matches!(&tokens[*pos], Token::RParen) {
-                *pos += 1;
-            }
-            Ok(val)
+        Node::Call(name, args) => {
+            let values = args
+                .iter()
+                .map(|arg| evaluate(interp, arg))
+                .collect::<Result<Vec<_>, _>>()?;
+            expr_funcs::call(name, &values)
         }
-        _ => Err(TclError::new("unexpected token in expression")),
+    }
+}
+
+fn evaluate_binary(interp: &mut Interpreter, op: &str, left: &Node, right: &Node) -> Result<TclValue, TclError> {
+    let left = evaluate(interp, left)?;
+    match op {
+        "&&" => Ok(TclValue::Bool(truth(&left)? && truth(&evaluate(interp, right)?)?)),
+        "||" => Ok(TclValue::Bool(truth(&left)? || truth(&evaluate(interp, right)?)?)),
+        _ => binary(op, &left, &evaluate(interp, right)?),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::interpreter::Interpreter;
+
+    fn expr(script: &str) -> String {
+        let mut interp = Interpreter::new();
+        match interp.eval(script) {
+            Ok(v) => v.as_str().to_string(),
+            Err(e) => format!("ERROR {}", e.message),
+        }
+    }
+
+    /// Results checked against tclsh 8.6.
+    #[test]
+    fn results_match_tcl() {
+        for (script, tcl) in [
+            ("expr {1e3}", "1000.0"),
+            ("expr {0.01 * 2}", "0.02"),
+            ("expr {1/3}", "0"),
+            ("expr {-7/2}", "-4"),
+            ("expr {2**10}", "1024"),
+            ("expr {-2**2}", "4"),
+            ("expr {(-2)**3}", "-8"),
+            ("expr {2**0.5}", "1.4142135623730951"),
+            ("expr {int(2.7)}", "2"),
+            ("expr {round(2.5)}", "3"),
+            ("expr {double(3)}", "3.0"),
+            ("expr {max(1,2.5)}", "2.5"),
+            ("expr {\"a\" eq \"a\"}", "1"),
+            ("expr {3 > 2 ? \"big\" : \"small\"}", "big"),
+            ("expr {0 ? 2 : 1 ? 4 : 5}", "4"),
+            ("expr {0.1 + 0.2}", "0.30000000000000004"),
+            ("expr {10 / 4.0}", "2.5"),
+            ("expr {5 & 3 | 8 ^ 1}", "9"),
+            ("expr {~5}", "-6"),
+            ("expr {1 << 4}", "16"),
+            ("expr {true && yes}", "1"),
+            ("expr {!false}", "1"),
+            ("expr {0x1F + 0b1}", "32"),
+            ("expr {- -3}", "3"),
+            ("expr {-(1+2)}", "-3"),
+            ("expr 1 + 2", "3"),
+            ("expr {\"  5 \" + 1}", "6"),
+            ("expr {1e16}", "10000000000000000.0"),
+            ("expr {1e17}", "1e+17"),
+            ("expr {1e-5}", "1e-5"),
+            ("expr {1.0/0}", "Inf"),
+            ("set x {a b}; expr {$x eq \"a b\"}", "1"),
+            ("set l {x y}; expr {\"y\" in $l}", "1"),
+            ("expr {[string length abc] * 2}", "6"),
+        ] {
+            assert_eq!(expr(script), tcl, "{script}");
+        }
+    }
+
+    #[test]
+    fn logical_operators_skip_unneeded_operands() {
+        assert_eq!(expr("expr {[info exists nope] && $nope > 0}"), "0");
+        assert_eq!(expr("expr {1 || $nope}"), "1");
+        assert_eq!(expr("expr {1 ? 2 : $nope}"), "2");
+    }
+
+    #[test]
+    fn errors_match_tcl() {
+        for (script, part) in [
+            ("expr {1 2}", "missing operator"),
+            ("expr {(1}", "unbalanced open paren"),
+            ("expr {foo}", "invalid bareword"),
+            ("expr {nosuch(1)}", "unknown math function"),
+            ("expr {1/0}", "divide by zero"),
+            ("expr {\"a\" + 1}", "non-numeric string"),
+            ("expr {sqrt(-1)}", "domain error"),
+            ("expr {7.5 % 2}", "floating-point value"),
+        ] {
+            let result = expr(script);
+            assert!(result.starts_with("ERROR") && result.contains(part), "{script}: {result}");
+        }
     }
 }

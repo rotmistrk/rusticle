@@ -8,6 +8,7 @@ pub(crate) mod subst_access;
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Instant;
 
 use crate::error::TclError;
 use crate::value::TclValue;
@@ -50,6 +51,33 @@ pub struct ProcParam {
     pub default: Option<TclValue>,
 }
 
+/// The command being dispatched, so that a nested script that is one of its braced words (an `if` or `while` body,
+/// for example) knows on which line it starts. Errors then report the line of the innermost failing command.
+#[derive(Clone)]
+pub(crate) struct LineFrame {
+    /// The parsed script the command belongs to.
+    pub(crate) script: Rc<crate::parser::ParsedScript>,
+    /// Index of the command in `script`.
+    pub(crate) index: usize,
+    /// Absolute line of the script's first line, if known.
+    pub(crate) base: Option<usize>,
+}
+
+/// Resource limits for untrusted scripts (configuration files, for example).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Limits {
+    /// Most commands (and script evaluations) allowed, counted from `set_command_limit`.
+    pub(crate) commands: Option<u64>,
+    pub(crate) used: u64,
+    /// Time after which evaluation fails.
+    pub(crate) deadline: Option<Instant>,
+    /// Scripts being evaluated inside each other (procs calling procs, nested bodies).
+    pub(crate) nesting: usize,
+}
+
+/// Deepest nesting of script evaluations (as Tcl's default `interp recursionlimit`).
+pub(crate) const MAX_NESTING: usize = 1000;
+
 /// The interpreter.
 pub struct Interpreter {
     /// The scope chain (stack of scopes).
@@ -66,6 +94,11 @@ pub struct Interpreter {
     pub(crate) current_context: Option<String>,
     /// Loaded command manifests.
     pub(crate) manifests: Vec<crate::manifest::Manifest>,
+    /// Name of the script being evaluated by `eval_source`, for error locations.
+    pub(crate) source: Option<String>,
+    /// The commands being dispatched, innermost last.
+    pub(crate) line_frames: Vec<LineFrame>,
+    pub(crate) limits: Limits,
 }
 
 impl Interpreter {
@@ -79,6 +112,9 @@ impl Interpreter {
             contexts: HashMap::new(),
             current_context: None,
             manifests: Vec::new(),
+            source: None,
+            line_frames: Vec::new(),
+            limits: Limits::default(),
         };
         crate::builtins::register_all(&mut interp);
         crate::context::register(&mut interp);
@@ -91,9 +127,49 @@ impl Interpreter {
         eval::eval_script_catching_return(self, script)
     }
 
-    /// Evaluate a script with a source name for error reporting.
-    pub fn eval_source(&mut self, script: &str, _source: &str) -> Result<TclValue, TclError> {
-        self.eval(script)
+    /// Evaluate a script with a source name for error reporting: errors carry the source name and the line (in
+    /// `script`) of the innermost command that failed, where it is known.
+    pub fn eval_source(&mut self, script: &str, source: &str) -> Result<TclValue, TclError> {
+        let saved_source = self.source.replace(source.to_string());
+        let saved_frames = std::mem::take(&mut self.line_frames);
+        let result = self.eval(script);
+        self.line_frames = saved_frames;
+        self.source = saved_source;
+        result
+    }
+
+    /// Evaluate a body (of `if`, `while`, ...) without catching `return`, `break` or `continue`.
+    pub(crate) fn eval_body(&mut self, script: &str) -> Result<TclValue, TclError> {
+        eval::eval_script(self, script)
+    }
+
+    /// Limit the number of commands that may still run (`None`: no limit). Once the limit is passed, every
+    /// further command fails with "command limit exceeded", so the error cannot be caught and ignored.
+    pub fn set_command_limit(&mut self, limit: Option<u64>) {
+        self.limits.commands = limit;
+        self.limits.used = 0;
+    }
+
+    /// Fail every command after `deadline` (`None`: no deadline) with "time limit exceeded".
+    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.limits.deadline = deadline;
+    }
+
+    /// Count one command against the limits.
+    pub(crate) fn count_step(&mut self) -> Result<(), TclError> {
+        self.limits.used = self.limits.used.saturating_add(1);
+        if self.limits.commands.is_some_and(|max| self.limits.used > max) {
+            return Err(TclError::new("command limit exceeded"));
+        }
+        if self.limits.deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(TclError::new("time limit exceeded"));
+        }
+        Ok(())
+    }
+
+    /// Remove a command (for example to restrict an interpreter); returns whether it existed.
+    pub fn remove_command(&mut self, name: &str) -> bool {
+        self.commands.remove(name).is_some()
     }
 
     /// Set a variable in the current scope.

@@ -210,7 +210,7 @@ fn dict_for(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, Tcl
     for (k, v) in &pairs {
         interp.set_var(vars[0], TclValue::Str(k.clone()))?;
         interp.set_var(vars[1], v.clone())?;
-        match interp.eval(&body) {
+        match interp.eval_body(&body) {
             Ok(_) => {}
             Err(e) if e.code == ErrorCode::Break => break,
             Err(e) if e.code == ErrorCode::Continue => continue,

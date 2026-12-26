@@ -113,7 +113,7 @@ fn cmd_switch(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, T
     let cases = parse_switch_cases(&body)?;
     for (pattern, script) in &cases {
         if pattern == &value || pattern == "default" || pattern == "_" {
-            return interp.eval(script);
+            return interp.eval_body(script);
         }
     }
     Ok(TclValue::Str(String::new()))
@@ -131,7 +131,7 @@ fn cmd_match(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, Tc
     let cases = parse_match_cases(&body)?;
     for case in &cases {
         if match_pattern(interp, &value, case)? {
-            return interp.eval(&case.body);
+            return interp.eval_body(&case.body);
         }
     }
     Ok(TclValue::Str(String::new()))

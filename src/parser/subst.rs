@@ -8,8 +8,9 @@
 /// Pipes only apply at the top level of a line (not inside braces/brackets/quotes).
 pub fn preprocess_pipes(input: &str) -> String {
     let mut result = String::new();
-    for raw_line in input.lines() {
-        if !result.is_empty() {
+    // Every line break is kept (also before empty first lines), so line numbers stay right.
+    for (index, raw_line) in input.lines().enumerate() {
+        if index > 0 {
             result.push('\n');
         }
         let line = raw_line.trim();

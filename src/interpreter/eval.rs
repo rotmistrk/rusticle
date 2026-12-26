@@ -1,40 +1,102 @@
 //! Script evaluation: parse, substitute, and dispatch commands.
 
-use crate::error::{ErrorCode, TclError};
+use std::rc::Rc;
+
+use crate::error::{ErrorCode, Location, TclError};
 use crate::parser::Parser;
 use crate::parser::Word;
 use crate::value::TclValue;
 
 use super::eval_literals::{eval_dict_literal, eval_list_literal};
-use super::{Interpreter, Proc};
+use super::{Interpreter, LineFrame, Proc};
 
 pub use super::subst::substitute;
 
 /// Evaluate a script string in the interpreter.
 pub fn eval_script(interp: &mut Interpreter, script: &str) -> Result<TclValue, TclError> {
-    let parsed = Parser::parse(script)?;
+    if interp.limits.nesting >= super::MAX_NESTING {
+        return Err(TclError::new("too many nested evaluations (infinite loop?)"));
+    }
+    interp.limits.nesting += 1;
+    let result = eval_nested(interp, script);
+    interp.limits.nesting -= 1;
+    result
+}
+
+fn eval_nested(interp: &mut Interpreter, script: &str) -> Result<TclValue, TclError> {
+    interp.count_step()?;
+    let base = script_base(interp, script);
+    let parsed = Rc::new(Parser::parse(script).map_err(|e| relocate(interp, e, base))?);
     let mut result = TclValue::Str(String::new());
-    for cmd in &parsed.commands {
+    for (index, cmd) in parsed.commands.iter().enumerate() {
         if cmd.words.is_empty() {
             continue;
         }
-        let args = resolve_words(interp, &cmd.words)?;
-        if args.is_empty() {
-            continue;
+        interp.line_frames.push(LineFrame {
+            script: Rc::clone(&parsed),
+            index,
+            base,
+        });
+        let outcome = run_command(interp, &cmd.words, &result);
+        interp.line_frames.pop();
+        match outcome {
+            Ok(value) => result = value,
+            Err(e) => return Err(locate(interp, e, base.map(|b| b + cmd.line - 1))),
         }
-        // Handle null coalescing: `value ?? default`
-        if args.len() == 3 && args[1].as_str() == "??" {
-            let val = &args[0];
-            result = if val.is_empty() {
-                args[2].clone()
-            } else {
-                val.clone()
-            };
-            continue;
-        }
-        result = dispatch(interp, &args)?;
     }
     Ok(result)
+}
+
+/// Resolve and dispatch one command; `previous` is the result of the command before it.
+fn run_command(interp: &mut Interpreter, words: &[Word], previous: &TclValue) -> Result<TclValue, TclError> {
+    interp.count_step()?;
+    let args = resolve_words(interp, words)?;
+    if args.is_empty() {
+        return Ok(previous.clone());
+    }
+    // Handle null coalescing: `value ?? default`
+    if args.len() == 3 && args[1].as_str() == "??" {
+        let val = &args[0];
+        return Ok(if val.is_empty() { args[2].clone() } else { val.clone() });
+    }
+    dispatch(interp, &args)
+}
+
+/// The absolute line on which `script` starts: line 1 for a top-level script, the line of the braced word for a
+/// body of the command being dispatched (an `if` body, for example), unknown otherwise (a proc body, `[...]`).
+fn script_base(interp: &Interpreter, script: &str) -> Option<usize> {
+    let Some(frame) = interp.line_frames.last() else {
+        return Some(1);
+    };
+    let base = frame.base?;
+    let cmd = frame.script.commands.get(frame.index)?;
+    cmd.words
+        .iter()
+        .zip(&cmd.word_lines)
+        .find(|(word, _)| matches!(word, Word::Braced(text) if text == script))
+        .map(|(_, line)| base + line - 1)
+}
+
+/// Gives an error without a location the line of the failing command (`line`, if known) and the source name.
+fn locate(interp: &Interpreter, error: TclError, line: Option<usize>) -> TclError {
+    match line {
+        Some(line) if error.location.is_none() && error.code == ErrorCode::Error => error.at(Location {
+            source: interp.source.clone().unwrap_or_default(),
+            line,
+            col: 0,
+        }),
+        _ => error,
+    }
+}
+
+/// Turns a parse error's line (relative to the parsed script) into an absolute one, or drops it if the script's
+/// position is unknown (the command that evaluates the script then reports its own line).
+fn relocate(interp: &Interpreter, mut error: TclError, base: Option<usize>) -> TclError {
+    let relative = error.location.take().map(|l| l.line);
+    match (relative, base) {
+        (Some(line), Some(base)) => locate(interp, error, Some(base + line - 1)),
+        _ => error,
+    }
 }
 
 /// Evaluate a script, catching top-level `return` and extracting the value.

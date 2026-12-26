@@ -66,11 +66,7 @@ impl TclError {
 impl fmt::Display for TclError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(loc) = &self.location {
-            write!(
-                f,
-                "{}:{}:{}: {}",
-                loc.source, loc.line, loc.col, self.message
-            )
+            write!(f, "{loc}: {}", self.message)
         } else {
             write!(f, "{}", self.message)
         }
@@ -81,7 +77,13 @@ impl std::error::Error for TclError {}
 
 impl fmt::Display for Location {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}:{}", self.source, self.line, self.col)
+        // An unknown column (0) and an unnamed source are left out: "file:3", "line 3".
+        match (self.source.is_empty(), self.col) {
+            (true, 0) => write!(f, "line {}", self.line),
+            (true, col) => write!(f, "line {}:{col}", self.line),
+            (false, 0) => write!(f, "{}:{}", self.source, self.line),
+            (false, col) => write!(f, "{}:{}:{col}", self.source, self.line),
+        }
     }
 }
 

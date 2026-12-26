@@ -1,6 +1,6 @@
 //! Core parser types and top-level parsing logic.
 
-use crate::error::TclError;
+use crate::error::{Location, TclError};
 
 /// A parsed command: name + arguments, all as raw strings.
 #[derive(Clone, Debug, PartialEq)]
@@ -9,6 +9,8 @@ pub struct Command {
     pub words: Vec<Word>,
     /// Line number where this command starts (1-based).
     pub line: usize,
+    /// Line number where each word starts (1-based), parallel to `words`.
+    pub word_lines: Vec<usize>,
 }
 
 /// A single word in a command, preserving how it was written.
@@ -73,17 +75,31 @@ impl Parser {
                 break;
             }
             let cmd_line = line;
-            let words = super::words::parse_command_words(&chars, &mut pos, &mut line)?;
+            let (words, word_lines) = super::words::parse_command_words(&chars, &mut pos, &mut line)
+                .map_err(|e| at_line(e, cmd_line))?;
             if !words.is_empty() {
                 commands.push(Command {
                     words,
                     line: cmd_line,
+                    word_lines,
                 });
             }
         }
 
         Ok(ParsedScript { commands })
     }
+}
+
+/// A parse error located at the line of the command it belongs to (relative to the parsed text).
+fn at_line(error: TclError, line: usize) -> TclError {
+    if error.location.is_some() {
+        return error;
+    }
+    error.at(Location {
+        source: String::new(),
+        line,
+        col: 0,
+    })
 }
 
 /// Skip whitespace, newlines, comments, and semicolons.

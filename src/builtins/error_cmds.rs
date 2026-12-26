@@ -15,7 +15,7 @@ fn cmd_try(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, TclE
         return Err(TclError::new("wrong # args: should be \"try body ...\""));
     }
     let body = args[0].as_str().to_string();
-    let result = interp.eval(&body);
+    let result = interp.eval_body(&body);
 
     let mut finally_body: Option<String> = None;
     let mut handled = false;
@@ -39,7 +39,7 @@ fn cmd_try(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, TclE
                 if e.code == ErrorCode::Error && !handled {
                     let var = var_spec.trim_matches(|c| c == '{' || c == '}').to_string();
                     interp.set_var(&var, TclValue::Str(e.message.clone()))?;
-                    final_result = interp.eval(&handler);
+                    final_result = interp.eval_body(&handler);
                     handled = true;
                 }
             }
@@ -50,7 +50,7 @@ fn cmd_try(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, TclE
     }
 
     if let Some(fb) = finally_body {
-        interp.eval(&fb)?;
+        interp.eval_body(&fb)?;
     }
 
     final_result
@@ -64,10 +64,16 @@ fn cmd_catch(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, Tc
         ));
     }
     let script = args[0].as_str().to_string();
-    let result = interp.eval(&script);
+    // Codes as in Tcl: 0 ok, 1 error, 2 return, 3 break, 4 continue.
+    let result = interp.eval_body(&script);
     let (code, value) = match result {
         Ok(v) => (0, v),
-        Err(e) => (1, TclValue::Str(e.message)),
+        Err(e) => match e.code {
+            ErrorCode::Error => (1, TclValue::Str(e.message)),
+            ErrorCode::Return(v) => (2, v),
+            ErrorCode::Break => (3, TclValue::Str(String::new())),
+            ErrorCode::Continue => (4, TclValue::Str(String::new())),
+        },
     };
     if args.len() > 1 {
         let var = args[1].as_str().to_string();

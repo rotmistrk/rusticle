@@ -6,12 +6,27 @@ use crate::error::TclError;
 use crate::value::TclValue;
 
 /// Format a float, ensuring it always has a decimal point.
-pub(super) fn format_float(f: f64) -> String {
-    let s = f.to_string();
-    if s.contains('.') {
-        s
+/// Format a float like Tcl: the shortest text that reads back as the same number, with `.0` for whole numbers,
+/// and exponent notation when the decimal exponent is below -4 or above 16 (`1e-5`, `1e+17`).
+pub(crate) fn format_float(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".to_string();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 { "Inf" } else { "-Inf" }.to_string();
+    }
+    let scientific = format!("{f:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((scientific.as_str(), "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if !(-4..=16).contains(&exponent) {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        return format!("{mantissa}e{sign}{}", exponent.unsigned_abs());
+    }
+    let fixed = f.to_string();
+    if fixed.contains('.') {
+        fixed
     } else {
-        format!("{s}.0")
+        format!("{fixed}.0")
     }
 }
 

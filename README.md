@@ -47,6 +47,17 @@ interp.register_command("greet", |_interp, args| {
 });
 ```
 
+### Errors, limits and sandboxing
+
+- Errors carry a `Location` with the line of the innermost failing command (also inside literal bodies of `if`,
+  `while`, `foreach`, ...; for an error inside a proc, the line of the call). `eval_source(script, name)` adds the
+  source name; the error then displays as `name:LINE: message`.
+- `set_command_limit(Some(n))` and `set_deadline(Some(instant))` stop runaway scripts (`while 1 {}`); once a limit
+  is passed every further command fails, so the error cannot be caught and ignored. Nesting deeper than 1000 script
+  evaluations (endless recursion) is an error.
+- `remove_command(name)` restricts an interpreter, for example `puts`, `gets` and `source` for config files.
+- `return`, `break` and `continue` leave control bodies as in Tcl; `catch` returns codes 0-4.
+
 ## Supported Tcl Commands
 
 ### Control Flow
@@ -65,7 +76,13 @@ interp.register_command("greet", |_interp, args| {
 `dict create`, `dict get`, `dict set`, `dict unset`, `dict exists`, `dict keys`, `dict values`, `dict size`, `dict for`, `dict map`, `dict filter`, `dict merge`, `dict append`, `dict incr`, `dict lappend`, `dict remove`, `dict replace`, `dict with`
 
 ### Expressions
-`expr` with full arithmetic, comparison, logical, and string operators
+`expr` with Tcl 8.6 operators and precedence: `- + ~ !`, `**`, `* / %`, `+ -`, `<< >>`, `< > <= >=`, `== !=`,
+`eq ne`, `in ni`, `& ^ |`, `&& ||` (short-circuit), `?:`. Integer division and `%` round toward minus infinity;
+number literals include `0x1f`, `0o17`, `0b101`, `.5`, `1e3`. Math functions: `abs acos asin atan atan2 bool ceil
+cos cosh double entier exp floor fmod hypot int isqrt log log10 max min pow round sin sinh sqrt tan tanh wide`.
+`$var` and `[script]` operands are substituted by `expr` itself, so a value with spaces stays one operand. Floats
+print as in Tcl (`1000.0`, `1e-5`, `1e+17`). `format` supports the printf conversions `d i u x X o c s f e E g G %`
+with flags, width and precision.
 
 ### I/O
 `puts`, `gets`

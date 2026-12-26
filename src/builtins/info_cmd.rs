@@ -1,4 +1,4 @@
-//! Info commands: info commands/vars/procs.
+//! Info commands: info commands/vars/procs/exists.
 
 use crate::error::TclError;
 use crate::interpreter::Interpreter;
@@ -22,6 +22,10 @@ fn cmd_info(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, Tcl
         "commands" => info_commands(interp, pattern.as_deref()),
         "vars" => info_vars(interp, pattern.as_deref()),
         "procs" => info_procs(interp, pattern.as_deref()),
+        "exists" => match args {
+            [_, name] => Ok(TclValue::Bool(interp.get_var(&name.as_str()).is_some())),
+            _ => Err(TclError::new("wrong # args: should be \"info exists varName\"")),
+        },
         _ => Err(TclError::new(format!(
             "unknown info subcommand \"{subcmd}\""
         ))),

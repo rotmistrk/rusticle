@@ -16,16 +16,14 @@ fn cmd_expr(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, Tcl
     if args.is_empty() {
         return Err(TclError::new("wrong # args: should be \"expr expression\""));
     }
-    // Concatenate all args (Tcl allows `expr 1 + 2`)
+    // Concatenate all args (Tcl allows `expr 1 + 2`). The expression does its own substitution of `$var` and
+    // `[script]` operands, so a value with spaces stays one operand.
     let expr_str = args
         .iter()
         .map(|a| a.as_str().to_string())
         .collect::<Vec<_>>()
         .join(" ");
-    // Substitute variables and commands first
-    let substituted = crate::interpreter::eval::substitute(interp, &expr_str)?;
-    let input = substituted.as_str().to_string();
-    eval_expression(&input)
+    eval_expression(interp, &expr_str)
 }
 
 #[cfg(test)]

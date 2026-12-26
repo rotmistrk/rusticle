@@ -24,7 +24,7 @@ fn cmd_if(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, TclEr
             if keyword == "else" {
                 i += 1;
                 if i < args.len() {
-                    return interp.eval(&args[i].as_str());
+                    return interp.eval_body(&args[i].as_str());
                 }
                 return Ok(TclValue::Str(String::new()));
             }
@@ -43,7 +43,7 @@ fn cmd_if(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, TclEr
         i += 1;
         if cond {
             if i < args.len() {
-                return interp.eval(&args[i].as_str());
+                return interp.eval_body(&args[i].as_str());
             }
             return Ok(TclValue::Str(String::new()));
         }
@@ -65,7 +65,7 @@ fn cmd_while(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, Tc
         if !eval_condition(interp, &cond_str)? {
             break;
         }
-        match interp.eval(&body) {
+        match interp.eval_body(&body) {
             Ok(_) => {}
             Err(e) if e.code == ErrorCode::Break => break,
             Err(e) if e.code == ErrorCode::Continue => continue,
@@ -100,7 +100,7 @@ fn cmd_foreach(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, 
             interp.set_var(var, val)?;
         }
         i += step;
-        match interp.eval(&body) {
+        match interp.eval_body(&body) {
             Ok(_) => {}
             Err(e) if e.code == ErrorCode::Break => break,
             Err(e) if e.code == ErrorCode::Continue => continue,
@@ -136,18 +136,18 @@ fn cmd_for(interp: &mut Interpreter, args: &[TclValue]) -> Result<TclValue, TclE
     let step = args[2].as_str().to_string();
     let body = args[3].as_str().to_string();
 
-    interp.eval(&init)?;
+    interp.eval_body(&init)?;
     loop {
         if !eval_condition(interp, &cond)? {
             break;
         }
-        match interp.eval(&body) {
+        match interp.eval_body(&body) {
             Ok(_) => {}
             Err(e) if e.code == ErrorCode::Break => break,
             Err(e) if e.code == ErrorCode::Continue => {}
             Err(e) => return Err(e),
         }
-        interp.eval(&step)?;
+        interp.eval_body(&step)?;
     }
     Ok(TclValue::Str(String::new()))
 }
