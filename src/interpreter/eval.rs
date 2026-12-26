@@ -59,7 +59,27 @@ fn run_command(interp: &mut Interpreter, words: &[Word], previous: &TclValue) ->
         let val = &args[0];
         return Ok(if val.is_empty() { args[2].clone() } else { val.clone() });
     }
+    if let [word] = words {
+        if names_a_command(word) && !is_callable(interp, &args[0].as_str()) {
+            return Err(TclError::new(format!("invalid command name \"{}\"", args[0].as_str())));
+        }
+    }
     dispatch(interp, &args)
+}
+
+/// True for a word written as a plain name (`nosuch`): alone on a line it can only mean a command. A value (`$x`,
+/// `[cmd]`, `{a b}`, `"text"`) alone is the script's result instead (the first stage of a pipe: `$x | cmd`).
+fn names_a_command(word: &Word) -> bool {
+    match word {
+        Word::Literal(_) => true,
+        Word::Bare(text) => !text.contains(['$', '[', '\\']),
+        _ => false,
+    }
+}
+
+/// True when `name` is a proc or a registered command.
+fn is_callable(interp: &Interpreter, name: &str) -> bool {
+    interp.procs.contains_key(name) || interp.commands.contains_key(name)
 }
 
 /// The absolute line on which `script` starts: line 1 for a top-level script, the line of the braced word for a
